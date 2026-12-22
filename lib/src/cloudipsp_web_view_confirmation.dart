@@ -9,6 +9,9 @@ abstract class CloudipspWebViewConfirmation {}
 
 typedef void SuccessCallback();
 
+/// 3-D Secure ended on the Flitt payment page, i.e. the attempt was declined.
+class ReturnedToCheckoutPage implements Exception {}
+
 class PrivateCloudipspWebViewConfirmation extends CloudipspWebViewConfirmation {
   final Native native;
   final String apiHost;

@@ -1,10 +1,10 @@
 #
 # To learn more about a Podspec see http://guides.cocoapods.org/syntax/podspec.html.
-# Run `pod lib lint cloudipsp_mobile.podspec` to validate before publishing.
+# Run `pod lib lint flitt_mobile.podspec` to validate before publishing.
 #
 Pod::Spec.new do |s|
   s.name             = 'flitt_mobile'
-  s.version          = '0.4.0'
+  s.version          = '2.1.0'
   s.summary          = 'flitt SDK for Mobile(Android, iOS)'
   s.description      = <<-DESC
 flitt SDK for Mobile(Android, iOS)
@@ -20,6 +20,6 @@ flitt SDK for Mobile(Android, iOS)
   s.frameworks = 'UIKit', 'PassKit'
   s.platform = :ios, '11.0'
 
-  s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES', 'EXCLUDED_ARCHS[sdk=iphonesimulator*]' => 'arm64 i386' }
+  s.pod_target_xcconfig = { 'DEFINES_MODULE' => 'YES' }
   s.swift_version = '5.0'
 end

@@ -1,4 +1,4 @@
-import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mockito/annotations.dart';
@@ -16,6 +16,11 @@ import './utils.dart';
 
 @GenerateMocks([PlatformSpecific, http.Client])
 void main() {
+  test('SDK_VERSION is the version of the package', () {
+    expect(File('pubspec.yaml').readAsStringSync(),
+        contains('\nversion: ${Api.SDK_VERSION}\n'));
+  });
+
   late Api api;
   late MockClient mockedHttpClient;
   late MockPlatformSpecific mockedPlatformSpecific;
@@ -426,13 +431,13 @@ const RESPONSE_ERROR = '''
 const REQUEST_HEADERS = {
   'User-Agent': 'Flutter',
   'SDK-OS': 'UnitTestOS',
-  'SDK-Version': '0.4.1',
+  'SDK-Version': Api.SDK_VERSION,
   'Accept': 'application/json',
   'Content-Type': 'application/json'
 };
 const REQUEST_HEADERS_3DS = {
   'User-Agent': 'Flutter',
   'SDK-OS': 'UnitTestOS',
-  'SDK-Version': '0.4.1',
+  'SDK-Version': Api.SDK_VERSION,
   'Content-Type': 'application/whoknows'
 };

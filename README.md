@@ -1,634 +1,430 @@
-# Flitt Flutter SDK Integration Guide
+# Flitt Flutter SDK
+
+Accept payments by card, Google Pay, Apple Pay and bank in a Flutter app for Android and iOS.
 
 ## Table of Contents
-1. [Introduction](#introduction)
-2. [Installation](#installation)
-3. [Basic Setup](#basic-setup)
-4. [Google Pay Button Implementation](#google-pay-button-implementation)
-5. [Payment Methods](#payment-methods)
-6. [Button Customization](#button-customization)
-7. [Handling Payment Results](#handling-payment-results)
-8. [WebView Integration](#webview-integration)
-9. [Complete Parameters Reference](#complete-parameters-reference)
-10. [Examples](#examples)
-11. [Payment with bank](#Payment-with-bank)
-12. [Troubleshooting](#troubleshooting)
+1. [Installation](#installation)
+2. [Test Data](#test-data)
+3. [Creating an Order](#creating-an-order)
+4. [3-D Secure](#3-d-secure)
+5. [Payment by Card](#payment-by-card)
+6. [Google Pay](#google-pay)
+7. [Apple Pay](#apple-pay)
+8. [Payment with Bank](#payment-with-bank)
+9. [Client Fee](#client-fee)
+10. [Result and Errors](#result-and-errors)
+11. [Troubleshooting](#troubleshooting)
 
-## Introduction
-
-The Flitt Flutter SDK enables seamless integration of payment processing capabilities into your Flutter applications. This document focuses on the implementation of Google Pay functionality using the Flitt Flutter SDK.
+A complete app is in [example/lib/main.dart](example/lib/main.dart).
 
 ## Installation
 
-Add the Flitt SDK to your Flutter project by adding the dependency to your `pubspec.yaml` file:
+Add the SDK to `pubspec.yaml` and run `flutter pub get`:
 
 ```yaml
 dependencies:
-   flitt_mobile: ^2.0.0
+  flitt_mobile: ^2.1.0
 ```
 
-Then run:
-
-```bash
-flutter pub get
-```
-
-## Basic Setup
-
-Import the Flitt package in your Dart file:
+Import it:
 
 ```dart
 import 'package:flitt_mobile/flitt_mobile.dart';
-import 'package:flutter/material.dart';
 ```
 
-## Google Pay Button Implementation
+### Android
 
-The SDK provides a `GooglePayButton` widget that you can add to your Flutter UI to enable Google Pay payments:
+Allow network access in `android/app/src/main/AndroidManifest.xml`. A new Flutter app has this
+permission only in debug builds:
 
-```dart
-// Create a WebView confirmation handler
-void handleWebViewConfirmation(CloudipspWebViewConfirmation confirmation) {
-  // Handle the WebView confirmation
+```xml
+<uses-permission android:name="android.permission.INTERNET"/>
+```
+
+For Google Pay also add this inside `<application>`:
+
+```xml
+<meta-data
+    android:name="com.google.android.gms.wallet.api.enabled"
+    android:value="true" />
+```
+
+and the Google Pay library to `android/app/build.gradle.kts`:
+
+```kotlin
+dependencies {
+    implementation("com.google.android.gms:play-services-wallet:19.4.0")
 }
-
-// Add the Google Pay button to your UI
-GooglePayButton(
-  merchantId: 1234567,  // Your merchant ID
-  order: createOrder(),  // For order-based payments
-  // token: "your_payment_token",  // For token-based payments
-  webViewHolder: handleWebViewConfirmation,
-  onSuccess: (Receipt receipt) {
-    // Handle successful payment
-    print("Payment successful: ${receipt.paymentId}");
-  },
-  onError: (dynamic error) {
-    // Handle payment error
-    print("Payment error: $error");
-  },
-  onStart: () {
-    // Handle payment start
-    print("Payment started");
-  },
-)
 ```
 
-## Payment Methods
+### iOS
 
-The Flitt Flutter SDK supports two different payment methods:
+For Apple Pay add the Apple Pay capability with your Merchant ID in Xcode, and upload your Apple Pay
+certificates in the Flitt merchant portal. See
+[Testing Apple Pay in app](https://docs.flitt.com/api/testing/).
 
-### 1. Token-Based Payment
+## Test Data
 
-Use a pre-generated token from your backend:
+The examples use the public [Flitt test merchant](https://docs.flitt.com/api/testing/):
 
-```dart
-GooglePayButton(
-  merchantId: 1234567,
-  token: "your_payment_token",  // Provide the token string
-  webViewHolder: handleWebViewConfirmation,
-  // Other parameters...
+| | |
+|---|---|
+| Merchant ID | `1549901` |
+| Payment key | `test` |
+
+| Test card | 3-D Secure | Result |
+|---|---|---|
+| `4444555566661111` | Yes | Approved |
+| `4444111166665555` | Yes | Declined |
+| `4444555511116666` | No | Approved |
+| `4444111155556666` | No | Declined |
+
+Use any future expiry date and any CVV.
+
+With the test merchant Google Pay runs in its `TEST` environment: the button may show a card of the
+device, but the sheet offers a test card and nothing is charged.
+
+## Creating an Order
+
+There are two ways to create an order. For production we recommend the first one.
+
+### On your server
+
+Your server creates the order, signs it with the payment key and gives the app only the order token.
+The payer cannot change the amount, and the payment key never leaves your server.
+
+> Never put the payment key into the app.
+
+```python
+import hashlib, json, time, urllib.request
+
+MERCHANT_ID = 1549901
+PAYMENT_KEY = 'test'
+
+order = {
+    'merchant_id': MERCHANT_ID,
+    'order_id': 'order_%d' % int(time.time() * 1000),
+    'order_desc': 'Test payment',
+    'amount': 100,  # 1.00 GEL, the amount is in minor units
+    'currency': 'GEL',
+}
+# SHA-1 of the payment key and all non-empty values ordered by parameter name
+values = [str(order[name]) for name in sorted(order) if str(order[name])]
+order['signature'] = hashlib.sha1('|'.join([PAYMENT_KEY] + values).encode()).hexdigest()
+
+request = urllib.request.Request(
+    'https://pay.flitt.com/api/checkout/token',
+    data=json.dumps({'request': order}).encode(),
+    headers={'Content-Type': 'application/json'},
 )
+token = json.load(urllib.request.urlopen(request))['response']['token']
 ```
 
-This approach is useful when:
-- You have a pre-generated token from your server
-- The payment amount and details are already defined on the server side
-- You want to simplify the client-side implementation
+In the app use the methods that take a token: `payToken`, `applePayToken`,
+`getAvailableBankListByToken`, `initiateBankPaymentByToken`, and `GooglePayButton` with `token`.
 
-### 2. Order-Based Payment
-
-Create an Order object for more control over payment details:
+### In the app
 
 ```dart
-// Create an order
 Order createOrder() {
   return Order(
-    amount: 100,              // Amount in smallest currency unit (e.g., cents)
-    currency: "USD",          // Currency code
-    orderId: "order_${DateTime.now().millisecondsSinceEpoch}",  // Unique order ID
-    description: "Test payment",  // Payment description
-    email: "customer@example.com",  // Customer email
-  );
-}
-
-// Use the order with the button
-GooglePayButton(
-  merchantId: 1234567,
-  order: createOrder(),  // Provide the order object
-  webViewHolder: handleWebViewConfirmation,
-  // Other parameters...
-)
-```
-
-This approach is beneficial when:
-- You need to dynamically set the payment amount in the app
-- You want to include specific customer information
-- You need to generate order IDs client-side
-- You require more detailed control over the payment parameters
-
-**Important Note**: You should use either `token` or `order`, but not both simultaneously.
-
-## Button Customization
-
-The Google Pay button can be extensively customized to match your app's design:
-
-### Button Type
-
-The SDK provides various button label types through the `ButtonType` enum:
-
-```dart
-GooglePayButton(
-  // Required parameters...
-  type: ButtonType.buy,  // Options: book, buy, checkout, donate, order, pay, plain, subscribe
-  // Other parameters...
-)
-```
-
-### Button Theme
-
-Choose between light and dark themes:
-
-```dart
-GooglePayButton(
-  // Required parameters...
-  theme: ButtonThemes.dark,  // Options: light, dark
-  // Other parameters...
-)
-```
-
-### Button Size
-
-Customize the button dimensions:
-
-```dart
-GooglePayButton(
-  // Required parameters...
-  width: 300,    // Width in logical pixels
-  height: 48,    // Height in logical pixels
-  // Other parameters...
-)
-```
-
-### Button Border Radius
-
-Customize the button's corner roundness:
-
-```dart
-GooglePayButton(
-  // Required parameters...
-  borderRadius: 8.0,  // Corner radius in logical pixels
-  // Other parameters...
-)
-```
-
-## Handling Payment Results
-
-### Success Callback
-
-```dart
-GooglePayButton(
-  // Required parameters...
-  onSuccess: (Receipt receipt) {
-    // Access receipt properties
-    String paymentId = receipt.paymentId;
-    String status = receipt.status.name;
-    
-    // Update UI or navigate to success screen
-    Navigator.pushNamed(context, '/success', arguments: receipt);
-  },
-  // Other parameters...
-)
-```
-
-### Error Callback
-
-```dart
-GooglePayButton(
-  // Required parameters...
-  onError: (dynamic error) {
-    // Handle different error types
-    String errorMessage = "Payment failed";
-    
-    if (error is CloudipspException) {
-      errorMessage = error.message;
-      // Handle specific error types
-    }
-    
-    // Show error to user
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(errorMessage))
-    );
-  },
-  // Other parameters...
-)
-```
-
-### Start Callback
-
-```dart
-GooglePayButton(
-  // Required parameters...
-  onStart: () {
-    // Show loading indicator
-    showDialog(
-      context: context,
-      builder: (context) => Center(child: CircularProgressIndicator()),
-    );
-  },
-  // Other parameters...
-)
-```
-
-## WebView Integration
-
-The SDK requires a WebView integration for handling payment confirmation. You need to implement a handler function for the `webViewHolder` parameter.
-
-There are two main approaches to implementing the WebView integration:
-
-### 1. Using the Built-in CloudipspWebView
-
-The simplest approach is to use the built-in `CloudipspWebView` component provided by the SDK:
-
-```dart
-import 'package:flitt_mobile/src/cloudipsp_web_view_confirmation.dart';
-
-void webViewHolder(CloudipspWebViewConfirmation confirmation) {
-  if (confirmation is PrivateCloudipspWebViewConfirmation) {
-    Navigator.push(
-      context,
-      MaterialPageRoute(
-        builder: (context) => CloudipspWebView(
-          key: UniqueKey(),
-          confirmation: confirmation,
-        ),
-      ),
-    );
-  }
-}
-```
-
-This approach:
-- Uses the SDK's pre-built WebView component
-- Handles all necessary callbacks automatically
-- Opens the WebView in a new screen using Navigator
-
-### 2. Custom WebView Implementation
-
-For more control over the UI, you can create a custom implementation:
-
-```dart
-void handleWebViewConfirmation(CloudipspWebViewConfirmation confirmation) {
-  // Show the WebView for 3DS authentication or other confirmation steps
-  showModalBottomSheet(
-    context: context,
-    isScrollControlled: true,
-    builder: (context) {
-      return Container(
-        height: MediaQuery.of(context).size.height * 0.8,
-        child: Column(
-          children: [
-            AppBar(
-              title: Text('Payment Confirmation'),
-              leading: IconButton(
-                icon: Icon(Icons.close),
-                onPressed: () {
-                  confirmation.cancel();
-                  Navigator.pop(context);
-                },
-              ),
-            ),
-            Expanded(
-              child: confirmation.webView,
-            ),
-          ],
-        ),
-      );
-    },
+    100, // Amount in minor units, 100 is 1.00 GEL
+    'GEL', // Currency code
+    'order_${DateTime.now().millisecondsSinceEpoch}', // Unique order ID
+    'Test payment', // Description
+    'customer@example.com', // Email of the payer or null
   );
 }
 ```
 
-This approach:
-- Allows customization of the WebView container
-- Can be shown in a bottom sheet or dialog
-- Gives you control over navigation and UI elements
+`Order` also has optional properties, for example `lang`, `serverCallbackUrl`, `merchantData`,
+`preauth` and `requiredRecToken`.
 
-## Complete Parameters Reference
+## 3-D Secure
 
-### GooglePayButton Widget Parameters
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| merchantId | `int` | Yes | Your Flitt merchant account ID |
-| webViewHolder | `Function(CloudipspWebViewConfirmation)` | Yes | Function to handle WebView confirmation display |
-| order | `Order?` | Yes* | Payment order details (*required if not using token) |
-| token | `String?` | Yes* | Pre-generated payment token (*required if not using order) |
-| onSuccess | `Function(Receipt)?` | No | Callback for successful payment |
-| onError | `Function(dynamic)?` | No | Callback for payment errors |
-| onStart | `VoidCallback?` | No | Callback when payment process starts |
-| theme | `ButtonThemes` | No | Visual theme - default is `ButtonThemes.light` |
-| type | `ButtonType` | No | Button label type - default is `ButtonType.pay` |
-| width | `double?` | No | Button width in logical pixels |
-| height | `double?` | No | Button height in logical pixels |
-| borderRadius | `double?` | No | Button corner radius in logical pixels |
-
-### Order Parameters
-
-When creating an Order object, you need to set the following parameters:
-
-| Parameter | Type | Required | Description |
-|-----------|------|----------|-------------|
-| amount | `int` | Yes | Payment amount in the smallest currency unit (e.g., cents) |
-| currency | `String` | Yes | Three-letter currency code (e.g., "USD", "EUR") |
-| orderId | `String` | Yes | Unique identifier for the order |
-| description | `String` | Yes | Payment description |
-| email | `String` | Yes | Customer email address |
-
-### ButtonType Enum Values
-
-| Value | Description |
-|-------|-------------|
-| book | "Book with Google Pay" button |
-| buy | "Buy with Google Pay" button |
-| checkout | "Checkout with Google Pay" button |
-| donate | "Donate with Google Pay" button |
-| order | "Order with Google Pay" button |
-| pay | "Pay with Google Pay" button |
-| plain | Google Pay logo only (no text) |
-| subscribe | "Subscribe with Google Pay" button |
-
-### ButtonThemes Enum Values
-
-| Value | Description |
-|-------|-------------|
-| light | Light theme (black text on white background) |
-| dark | Dark theme (white text on black background) |
-
-## Examples
-
-### Complete Implementation Example
+The bank may ask the payer to confirm the payment on its page. The SDK then calls your
+`webViewHolder`. Show a `CloudipspWebView` there and remove it when the payment finishes:
 
 ```dart
-import 'dart:convert';
-import 'package:flutter/material.dart';
-import 'package:flitt_mobile/flitt_mobile.dart';
-import 'package:flitt_mobile/src/cloudipsp_web_view_confirmation.dart';
+CloudipspWebViewConfirmation? _confirmation;
 
-void main() {
-  runApp(MyApp());
+void _showConfirmation(CloudipspWebViewConfirmation confirmation) {
+  setState(() => _confirmation = confirmation);
 }
 
-class MyApp extends StatelessWidget {
-  @override
-  Widget build(BuildContext context) {
-    return MaterialApp(
-      title: 'Flitt Example',
-      theme: ThemeData(primarySwatch: Colors.blue),
-      home: GPay(),
-    );
-  }
-}
-
-class GPay extends StatefulWidget {
-  @override
-  _GPay createState() => _GPay();
-}
-
-class _GPay extends State<GPay> {
-  // Your merchant ID from Flitt
-  int merchantId = 1549901;
-
-  // WebView handler for payment confirmation
-  void webViewHolder(CloudipspWebViewConfirmation confirmation) {
-    if (confirmation is PrivateCloudipspWebViewConfirmation) {
-      Navigator.push(
-        context,
-        MaterialPageRoute(
-          builder: (context) => CloudipspWebView(
-            key: UniqueKey(),
+@override
+Widget build(BuildContext context) {
+  final confirmation = _confirmation;
+  return Stack(
+    children: [
+      _buildCheckout(context), // Your page with the payment buttons
+      if (confirmation != null)
+        Positioned.fill(
+          child: CloudipspWebView(
+            key: ObjectKey(confirmation),
             confirmation: confirmation,
           ),
         ),
-      );
-    }
-  }
-
-  // Helper function to display alert dialogs
-  void _showAlertDialog(BuildContext context, String title, String content) {
-    showDialog(
-      context: context,
-      builder: (BuildContext context) {
-        return AlertDialog(
-          title: Text(title),
-          content: Text(content),
-          actions: <Widget>[
-            TextButton(
-              child: Text('OK'),
-              onPressed: () {
-                Navigator.of(context).pop();
-              },
-            ),
-          ],
-        );
-      },
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(
-        title: Text('Google Pay Button Example'),
-      ),
-      body: Center(
-        child: GooglePayButton(
-          // Required parameters
-          merchantId: merchantId,
-          webViewHolder: webViewHolder,
-          
-          // Token-based payment (using a pre-generated token)
-          token: "4facc45f577adbebea13cb95af0c8e833b9cec0a",
-          
-          // Alternative: Order-based payment
-          // order: Order(
-          //   1000,
-          //   'GEL',
-          //   DateTime.now().toString(),
-          //   'Test payment',
-          //   'customer@example.com',
-          // ),
-          
-          // Appearance customization
-          type: ButtonType.pay,
-          theme: ButtonThemes.dark,
-          borderRadius: 30,
-          // width: 700,
-          // height: 240,
-          
-          // Callback handlers
-          onSuccess: (Receipt receipt) {
-            Navigator.of(context).pop();
-            _showAlertDialog(context, "Success: ", receipt.approvalCode);
-          },
-          onError: (error) {
-            _showAlertDialog(context, "Error: ", error?.message);
-          },
-          onStart: () {
-            // Optional: Show loading indicator or perform other actions
-          },
-        ),
-      ),
-    );
-  }
-}
-```
-## Payment with bank
-
-### Loading Available Banks with token
-
-```dart
-Future<void> _loadBanks() async {
-  try {
-    final banks = await _cloudipsp.getAvailableBankListByToken(
-      "your_payment_token"
-    );
-    // Process the list of available banks
-  } catch (e) {
-    // Handle error
-  }
-}
-```
-### Loading Available Banks with order
-
-### Creating an Order
-
-```dart
-Order _createOrder() {
-  return Order(
-    100, // Amount in the smallest currency unit (cents/pennies)
-    'GEL', // Currency code
-    'unique_order_id', 
-    'Payment Description',
-    'customer@example.com'
+    ],
   );
 }
 ```
+
+Set `_confirmation` back to `null` after a successful payment and after an error.
+
+## Payment by Card
+
+Create `Cloudipsp` once, for example in `initState`:
+
 ```dart
-Future<void> _loadBanks() async {
+late final _cloudipsp = Cloudipsp(
+  1549901, // Your merchant ID
+  _showConfirmation,
+  clientFeeHandler: (details) => ClientFeeScreen.show(context, details),
+);
+```
+
+Show the card form:
+
+```dart
+CreditCardInputView(key: _cardKey)
+```
+
+and pay:
+
+```dart
+final _cardKey = GlobalKey();
+
+Future<void> _payByCard() async {
+  final card = (_cardKey.currentState as CreditCardInputState).getCard();
+  if (!card.isValid()) {
+    return; // Ask the payer to check the card
+  }
   try {
-    final order = _createOrder();
-    final banks = await _cloudipsp.getAvailableBankList(order);
-    // Process the list of available banks
-  } catch (e) {
-    // Handle error
+    final receipt = await _cloudipsp.pay(card, createOrder());
+    // or: await _cloudipsp.payToken(card, 'your_order_token');
+    print('Payment ${receipt.paymentId}: ${receipt.status.name}');
+  } on CloudipspError catch (error) {
+    print('Payment failed: ${error.message}');
+  } finally {
+    setState(() => _confirmation = null);
   }
 }
 ```
 
+For your own layout use `CreditCardInputLayout` with `CreditCardNumberField`,
+`CreditCardExpMmField`, `CreditCardExpYyField` and `CreditCardCvvField`.
+
+## Google Pay
+
+Add the button to your page. It is shown only on Android devices with Google Pay:
 
 ```dart
-Future<void> _loadBanks() async {
-  try {
-    final order = _createOrder();
-    final banks = await _cloudipsp.getAvailableBankListByToken(
-      "your_payment_token"
-    );
-    // Process the list of available banks
-  } catch (e) {
-    // Handle error
-  }
-}
-```
-
-
-
-### Initiating Bank Payment
-
-```dart
-Future<void> _initiateBankPayment(Bank bank) async {
-  try {
-    final order = _createOrder();
-    final redirectDetails = await _cloudipsp.initiateBankPaymentByToken(
-      "your_payment_token",
-      bank,
-      autoRedirect: false // Set to true for automatic redirection
-    );
-    
-    // Manually launch payment URL if autoRedirect is false
-    if (!await launchUrl(Uri.parse(redirectDetails.url))) {
-      throw Exception('Could not launch payment URL');
+GooglePayButton(
+  merchantId: 1549901, // Your merchant ID
+  token: 'your_order_token', // or order: createOrder()
+  webViewHolder: _showConfirmation,
+  onSuccess: (Receipt receipt) {
+    setState(() => _confirmation = null);
+    print('Payment ${receipt.paymentId}: ${receipt.status.name}');
+  },
+  onError: (dynamic error) {
+    setState(() => _confirmation = null);
+    if (error is CloudipspUserError && error.code == 'CANCELED') {
+      return; // The payer closed the Google Pay sheet
     }
-  } catch (e) {
-    // Handle payment initiation error
+    print('Payment failed: $error');
+  },
+)
+```
+
+Pass either `token` or `order`, not both.
+
+| Parameter | Type | Required | Description |
+|-----------|------|----------|-------------|
+| merchantId | `int` | Yes | Your Flitt merchant ID |
+| webViewHolder | `void Function(CloudipspWebViewConfirmation)` | Yes | Shows the [3-D Secure](#3-d-secure) page |
+| token | `String?` | Yes, or `order` | Token of an order created on your server |
+| order | `Order?` | Yes, or `token` | Order created in the app |
+| onSuccess | `void Function(Receipt)?` | No | The payment has finished, check `receipt.status` |
+| onError | `void Function(dynamic)?` | No | The payment failed or was cancelled |
+| onStart | `VoidCallback?` | No | The payer tapped the button |
+| type | `ButtonType` | No | `book`, `buy`, `checkout`, `donate`, `order`, `pay` (default), `plain`, `subscribe` |
+| theme | `ButtonThemes` | No | `light` (default) or `dark` |
+| width | `double?` | No | Width in logical pixels |
+| height | `double?` | No | Height in logical pixels, at least 48 |
+| borderRadius | `double?` | No | Corner radius in logical pixels |
+| clientFeeHandler | `ClientFeeHandler?` | No | Replaces the built-in [client fee](#client-fee) screen |
+
+## Apple Pay
+
+```dart
+Future<void> _payByApplePay() async {
+  if (!await _cloudipsp.supportsApplePay()) {
+    return; // Not an iOS device with Apple Pay
+  }
+  try {
+    final receipt = await _cloudipsp.applePayToken('your_order_token');
+    // or: await _cloudipsp.applePay(createOrder());
+    print('Payment ${receipt.paymentId}: ${receipt.status.name}');
+  } on CloudipspError catch (error) {
+    print('Payment failed: ${error.message}');
+  } finally {
+    setState(() => _confirmation = null);
   }
 }
 ```
 
-## Parameters and Configuration
+## Payment with Bank
 
-### Bank Payment Initiation Parameters
-- `paymentToken`: Secure token for payment processing
-- `bank`: Selected bank object
-- `autoRedirect`:
-   - `true`: Automatically open bank's payment page
-   - `false`: Manually handle redirection
+Load the banks and let the payer choose one:
 
-
-## Bank List Response Parameters
-
-The `getAvailableBankListByToken` method returns a `BankRedirectDetails` object with the following parameters:
-
-- `url`: Secure token for payment processing
-- `action`: redirect
-- `responseStatus`: success | failed
-- `target`: _top | _blank | _self
-
-
-### Sample Full Response
-```json
-{
-  "action": "redirect",
-  "url": "https://main.d2u132ejo2851c.amplifyapp.com/login/?state=cDozNDI=&amount=2.0&description=merchant:%20Test%20merchant%20|%20100015008%20|",
-  "target": "_top",
-  "response_status": "success"
+```dart
+Future<List<Bank>> _loadBanks() {
+  return _cloudipsp.getAvailableBankListByToken('your_order_token');
+  // or: _cloudipsp.getAvailableBankList(createOrder());
 }
 ```
 
+`Bank` has `bankId`, `name`, `bankLogo`, `country` and other properties to show the list.
 
+Then open the page of the bank:
 
-### Additional Utility Methods
-- `isQuickMethod()`: Returns whether it's a quick payment method
-- `isUserPopular()`: Returns whether the bank is user-popular
-- Corresponding getter methods for each property (e.g., `getBankId()`, `getName()`)
+```dart
+Future<void> _payByBank(Bank bank) async {
+  try {
+    final details = await _cloudipsp.initiateBankPaymentByToken(
+      'your_order_token',
+      bank,
+      autoRedirect: true, // false to open details.url yourself
+    );
+    print('Opened ${details.url}');
+  } on CloudipspError catch (error) {
+    print('Payment failed: ${error.message}');
+  }
+}
+```
 
+With `autoRedirect: true` the SDK opens the page in the browser. Allow this on Android 11 and newer
+in `AndroidManifest.xml`, inside `<manifest>`:
+
+```xml
+<queries>
+    <intent>
+        <action android:name="android.intent.action.VIEW" />
+        <data android:scheme="https" />
+    </intent>
+</queries>
+```
+
+The payer finishes the payment outside of the app, so take the result from the callback to your
+server.
+
+## Client Fee
+
+If the client fee is activated for your merchant account, the fee is added to the order amount. It
+depends on the card, so it is known only after the card, Apple Pay or Google Pay data is sent. The
+SDK then shows a native screen with the amount, the fee and the total. Nothing changes if the client
+fee is not activated.
+
+| Fee | Fee and discount | Fee not accepted |
+|---|---|---|
+| ![The amount, the fee and the total](doc/images/client-fee.png) | ![The discount has its own row](doc/images/client-fee-discount.png) | ![Pay is disabled while the fee is not accepted](doc/images/client-fee-not-accepted.png) |
+
+The fee is accepted by default. The payer can clear the checkbox, which disables the payment, or
+cancel.
+
+`GooglePayButton` opens the screen by itself. For `Cloudipsp` pass a `clientFeeHandler`:
+
+```dart
+final cloudipsp = Cloudipsp(
+  1549901,
+  _showConfirmation,
+  clientFeeHandler: (details) => ClientFeeScreen.show(context, details),
+);
+```
+
+The screen follows the theme of your app and its language, i.e. the locale resolved from
+`supportedLocales` of your `MaterialApp`. It is available in 21 languages: `az`, `cs`, `da`, `de`,
+`en`, `es`, `fi`, `fr`, `hu`, `it`, `ka`, `ko`, `lv`, `nl`, `pl`, `ro`, `ru`, `sk`, `uk`, `uz`, `zh`.
+Other languages fall back to English. To always use one language, pass its texts:
+
+```dart
+Future<bool> _confirmFeeInGeorgian(ClientFeeDetails details) {
+  return ClientFeeScreen.show(
+    context,
+    details,
+    strings: ClientFeeStrings.forLanguage('ka'),
+  );
+}
+```
+
+Pass `strings: ClientFeeStrings(...)` to change the texts. To use your own screen, return the
+decision of the payer from the handler:
+
+```dart
+Future<bool> _confirmFee(ClientFeeDetails details) async {
+  // All amounts are in minor units
+  final accepted = await showDialog<bool>(
+    context: context,
+    builder: (context) => AlertDialog(
+      content: Text('Fee ${details.feeAmount / 100} ${details.currency}, '
+          'total ${details.totalAmount / 100} ${details.currency}'),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(context, true),
+          child: const Text('Pay'),
+        ),
+      ],
+    ),
+  );
+  return accepted ?? false;
+}
+```
+
+If the payer does not accept the fee, the payment is cancelled and fails with the code
+`ClientFeeDeclined`. The code is `ClientFeeHandlerMissing` if there is no `clientFeeHandler`. To let
+the payer try again, create a new order, so that the fee is shown again.
+
+Apple Pay and Google Pay sheets show the order amount without the fee. The Apple Pay sheet has to
+close before the fee screen opens, so its "Done" mark does not mean that the payment is completed.
+Always use the returned `Receipt`.
+
+## Result and Errors
+
+A payment returns a `Receipt`. It is paid only if `status` is `Status.approved`:
+
+```dart
+void _onResult(Receipt receipt) {
+  if (receipt.status == Status.approved) {
+    print('Paid ${receipt.amount / 100} ${receipt.currency}');
+  } else {
+    print('Not paid: ${receipt.status.name}');
+  }
+}
+```
+
+Before you deliver the goods, check the payment on your server, for example with the server callback.
+
+| Error | When | Properties |
+|---|---|---|
+| `CloudipspApiError` | The gateway rejected the request or the payment | `code`, `requestId`, `message` |
+| `CloudipspUserError` | The payer cancelled, or the payment cannot be started on the device | `code`, `message` |
+| `CloudipspError` | Base class of the above and other SDK errors | `message` |
+
+Other exceptions are possible as well, for example when there is no network.
 
 ## Troubleshooting
 
-### Common Issues
+**The Google Pay button does not appear.** Check that:
+- the device has Google Play services;
+- `play-services-wallet` is in `android/app/build.gradle.kts`;
+- `onError` is not called with an error.
 
-1. **Google Pay button doesn't appear**
-   - Ensure Google Pay is available on the device
-   - Verify your merchant ID is correct
-   - Check that the device supports Google Pay
+**Payments work in debug builds only.** Add the `INTERNET` permission, see [Android](#android).
 
-2. **Payment failure**
-   - Verify internet connection
-   - Check that all payment details are correctly formatted
-   - Ensure you're using either token OR order, not both
+**The payment does not finish.** Check that your `webViewHolder` shows a `CloudipspWebView`.
 
-3. **WebView doesn't display**
-   - Ensure your webViewHolder function is correctly implemented
-   - Check that the WebView is being added to the widget tree
+**The order already exists.** Every payment needs a new order ID.
 
-### Debugging Tips
-
-- Use the onError callback to log detailed error information
-- Check the Flitt dashboard for transaction status
-- Test on actual devices, not just emulators
-- Ensure you have the latest version of the SDK
-
-## Conclusion
-
-The Flitt Flutter SDK provides a robust solution for integrating Google Pay payments into your Flutter applications. By following this documentation, you should be able to successfully implement and customize the Google Pay button in your app.
-
-For more information, refer to the official Flitt documentation or contact their support team.
+See the [Flitt documentation](https://docs.flitt.com) for more information.

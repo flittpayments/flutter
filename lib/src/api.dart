@@ -11,9 +11,11 @@ import './order.dart';
 import './receipt.dart';
 
 class Api {
-  // static const API_HOST = 'https://sandbox.pay.flitt.dev';
   static const API_HOST = 'https://pay.flitt.com';
   static const URL_CALLBACK = 'http://callback';
+
+  /// The same as the version in pubspec.yaml.
+  static const SDK_VERSION = '2.1.0';
 
   final bool _logging;
   final http.Client _httpClient;
@@ -161,11 +163,18 @@ class Api {
     return _call('api/checkout/ajax', request);
   }
 
-  Future<http.Response> call3ds(String url, String body, String contentType) {
-    if (_logging) {
-      print('call3ds.Request. $url, $body');
-    }
+  /// Answers the client fee request. The response has the same format as the
+  /// one of [checkout].
+  Future<dynamic> confirmClientFee(
+      String token, String feeRequestId, bool accepted) {
+    final Map<String, dynamic> request = HashMap();
+    request['token'] = token;
+    request['tran_id'] = feeRequestId;
+    request['status'] = accepted ? 'confirm' : 'cancel';
+    return _call('api/checkout/ajax/confirm_fee', request);
+  }
 
+  Future<http.Response> call3ds(String url, String body, String contentType) {
     final Map<String, String> headers = _headers();
     headers['Content-Type'] = contentType;
 
@@ -187,10 +196,6 @@ class Api {
     final url = '$API_HOST/$path';
     final requestBody = jsonEncode({'request': requestJson});
 
-    if (_logging) {
-      print('Request. $url, $requestBody');
-    }
-
     final Map<String, String> headers = _headers();
     headers['Accept'] = 'application/json';
     headers['Content-Type'] = 'application/json';
@@ -198,8 +203,9 @@ class Api {
     final response = await _httpClient.post(Uri.parse(url),
         headers: headers, body: requestBody);
 
+    // Never log the bodies, they carry card data and order tokens.
     if (_logging) {
-      print('Response. $url ${response.body}');
+      print('Flitt SDK: $path, HTTP ${response.statusCode}');
     }
 
     final responseRootJson = jsonDecode(response.body);
@@ -215,7 +221,7 @@ class Api {
     return {
       'User-Agent': 'Flutter',
       'SDK-OS': _platformSpecific.operatingSystem,
-      'SDK-Version': '0.4.1'
+      'SDK-Version': SDK_VERSION
     };
   }
 

@@ -1,16 +1,11 @@
-# flitt_mobile_example
+# Flitt SDK example
 
-Demonstrates how to use the flitt_mobile plugin.
+One screen that pays 1.00 GEL by card, Google Pay or Apple Pay with the Flitt test merchant,
+see [lib/main.dart](lib/main.dart).
 
-## Getting Started
+```bash
+flutter run
+```
 
-This project is a starting point for a Flutter application.
-
-A few resources to get you started if this is your first Flutter project:
-
-- [Lab: Write your first Flutter app](https://flutter.dev/docs/get-started/codelab)
-- [Cookbook: Useful Flutter samples](https://flutter.dev/docs/cookbook)
-
-For help getting started with Flutter, view our
-[online documentation](https://flutter.dev/docs), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+Use the [test cards](https://docs.flitt.com/api/testing/), for example `4444 5555 6666 1111` with any
+future expiry date and any CVV.

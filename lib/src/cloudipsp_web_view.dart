@@ -54,6 +54,9 @@ class _CloudipspWebViewImplState extends State<CloudipspWebViewImpl> {
       ..setNavigationDelegate(
         NavigationDelegate(
           onNavigationRequest: _navigationDelegate,
+          // Android does not report POST navigations as requests, and the
+          // gateway opens the response_url of the merchant with a POST.
+          onPageStarted: _finishOn,
         ),
       )
       ..loadHtmlString(
@@ -76,20 +79,41 @@ class _CloudipspWebViewImplState extends State<CloudipspWebViewImpl> {
   }
 
   NavigationDecision _navigationDelegate(NavigationRequest request) {
-    final url = request.url;
+    return _finishOn(request.url)
+        ? NavigationDecision.prevent
+        : NavigationDecision.navigate;
+  }
+
+  /// Completes the confirmation when [url] is the end of 3-D Secure.
+  bool _finishOn(String url) {
     final detectsStartPattern = url.startsWith(URL_START_PATTERN);
     var detectsCallbackUrl = false;
     var detectsApiToken = false;
+    var detectsCheckoutPage = false;
 
     if (!detectsStartPattern) {
       detectsCallbackUrl = url.startsWith(widget._confirmation.callbackUrl);
       if (!detectsCallbackUrl) {
-        detectsApiToken = url.startsWith(
-            '${widget._confirmation.apiHost}/api/checkout?token=');
+        detectsApiToken = url
+            .startsWith('${widget._confirmation.apiHost}/api/checkout?token=');
+        // After a declined attempt on an order created by the merchant's
+        // backend the gateway opens its own checkout page to try again.
+        detectsCheckoutPage =
+            url.startsWith('${widget._confirmation.apiHost}/merchants/');
       }
     }
 
-    if (detectsStartPattern || detectsCallbackUrl || detectsApiToken) {
+    if (detectsStartPattern ||
+        detectsCallbackUrl ||
+        detectsApiToken ||
+        detectsCheckoutPage) {
+      if (widget._confirmation.completer.isCompleted) {
+        return true;
+      }
+      if (detectsCheckoutPage) {
+        widget._confirmation.completer.completeError(ReturnedToCheckoutPage());
+        return true;
+      }
       Receipt? receipt;
       if (detectsStartPattern) {
         final jsonOfConfirmation = url.split(URL_START_PATTERN)[1];
@@ -99,13 +123,12 @@ class _CloudipspWebViewImplState extends State<CloudipspWebViewImpl> {
         } catch (e) {
           response = jsonDecode(Uri.decodeComponent(jsonOfConfirmation));
         }
-        receipt =
-            Receipt.fromJson(response['params'], response['url']);
+        receipt = Receipt.fromJson(response['params'], response['url']);
       }
       widget._confirmation.completer.complete(receipt);
-      return NavigationDecision.prevent;
+      return true;
     }
-    return NavigationDecision.navigate;
+    return false;
   }
 
   @override

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart' as launcher;
 
 import './api.dart';
+import './client_fee.dart';
 import './cloudipsp_error.dart';
 import './cloudipsp_web_view_confirmation.dart';
 import './credit_card.dart';
@@ -19,9 +20,11 @@ import 'deviceInfoProvider.dart';
 typedef void CloudipspWebViewHolder(CloudipspWebViewConfirmation confirmation);
 
 abstract class Cloudipsp {
+  /// [clientFeeHandler] is needed only by merchants whose payers pay the fee.
+  /// Use `ClientFeeScreen.show` for the built-in screen.
   factory Cloudipsp(
-          int merchantId, CloudipspWebViewHolder cloudipspWebViewHolder) =
-      CloudipspImpl;
+      int merchantId, CloudipspWebViewHolder cloudipspWebViewHolder,
+      {ClientFeeHandler? clientFeeHandler}) = CloudipspImpl;
 
   int get merchantId;
 
@@ -58,14 +61,19 @@ abstract class Cloudipsp {
 }
 
 class CloudipspImpl implements Cloudipsp {
+  static const _cancelClientFeeTimeout = Duration(seconds: 10);
+
   final int merchantId;
+  final ClientFeeHandler? _clientFeeHandler;
   late CloudipspWebViewHolder _cloudipspWebViewHolder;
   final Api _api;
   final Native _native;
   final PlatformSpecific _platformSpecific;
 
-  CloudipspImpl(this.merchantId, CloudipspWebViewHolder cloudipspWebViewHolder)
-      : _api = Api(PlatformSpecific()),
+  CloudipspImpl(this.merchantId, CloudipspWebViewHolder cloudipspWebViewHolder,
+      {ClientFeeHandler? clientFeeHandler})
+      : _clientFeeHandler = clientFeeHandler,
+        _api = Api(PlatformSpecific()),
         _native = Native(),
         _platformSpecific = PlatformSpecific() {
     _cloudipspWebViewHolder = cloudipspWebViewHolder;
@@ -77,7 +85,9 @@ class CloudipspImpl implements Cloudipsp {
     required Api api,
     required Native native,
     required PlatformSpecific platformSpecific,
-  })  : _api = api,
+    ClientFeeHandler? clientFeeHandler,
+  })  : _clientFeeHandler = clientFeeHandler,
+        _api = api,
         _native = native,
         _platformSpecific = platformSpecific,
         _cloudipspWebViewHolder = cloudipspWebViewHolder;
@@ -132,7 +142,8 @@ class CloudipspImpl implements Cloudipsp {
     final order = await _api.getOrder(token);
     final checkoutResponse =
         await _api.checkout(card, token, null, order.responseUrl);
-    return await _payContinue(checkoutResponse, token, Api.URL_CALLBACK);
+    return await _payContinue(
+        checkoutResponse, token, _tokenCallbackUrl(order.responseUrl));
   }
 
   @override
@@ -156,17 +167,12 @@ class CloudipspImpl implements Cloudipsp {
       throw CloudipspUserError(e.code, e.message);
     }
 
-    try {
+    return _finishApplePay(() async {
       final token = await _api.getToken(merchantId, order);
       final checkout = await _api.checkoutNativePay(
           token, order.email, config['payment_system'], applePayInfo);
-      final receipt = await _payContinue(checkout, token, Api.URL_CALLBACK);
-      await _native.applePayComplete(true);
-      return receipt;
-    } catch (e) {
-      _native.applePayComplete(false);
-      throw e;
-    }
+      return _ApplePayCheckout(checkout, token, Api.URL_CALLBACK);
+    });
   }
 
   @override
@@ -187,15 +193,36 @@ class CloudipspImpl implements Cloudipsp {
       throw CloudipspUserError(e.code, e.message);
     }
 
-    try {
+    return _finishApplePay(() async {
       final checkout = await _api.checkoutNativePay(
           token, null, config['payment_system'], applePayInfo);
-      final receipt = await _payContinue(checkout, token, order.responseUrl);
-      await _native.applePayComplete(true);
+      return _ApplePayCheckout(
+          checkout, token, _tokenCallbackUrl(order.responseUrl));
+    });
+  }
+
+  Future<Receipt> _finishApplePay(
+      Future<_ApplePayCheckout> Function() sendCheckout) async {
+    var sheetOpened = true;
+    try {
+      final checkout = await sendCheckout();
+      if (_isClientFeeRequested(checkout.response)) {
+        // The Apple Pay sheet covers the app and closes by itself after a short
+        // time, so it has to go before the payer can be asked about the fee.
+        sheetOpened = false;
+        await _native.applePayComplete(true);
+      }
+      final receipt = await _payContinue(
+          checkout.response, checkout.token, checkout.callbackUrl);
+      if (sheetOpened) {
+        await _native.applePayComplete(true);
+      }
       return receipt;
     } catch (e) {
-      _native.applePayComplete(false);
-      throw e;
+      if (sheetOpened) {
+        _native.applePayComplete(false);
+      }
+      rethrow;
     }
   }
 
@@ -246,7 +273,7 @@ class CloudipspImpl implements Cloudipsp {
 
     final checkout = await _api.checkoutNativePay(
         token, null, config['payment_system'], googlePayInfo);
-    return _payContinue(checkout, token, order.responseUrl);
+    return _payContinue(checkout, token, _tokenCallbackUrl(order.responseUrl));
   }
 
   @override
@@ -331,9 +358,8 @@ class CloudipspImpl implements Cloudipsp {
         'kkh': deviceFingerprint,
       };
 
-      print("requestObject: " + deviceFingerprint);
-
-      final response = await _api.callAjax(requestObj);
+      final response =
+          await _resolveClientFee(await _api.callAjax(requestObj), token);
 
       final responseStatus = response['response_status'] ?? '';
       final action = response['action'] ?? '';
@@ -359,6 +385,8 @@ class CloudipspImpl implements Cloudipsp {
         throw CloudipspError(
             'Payment initiation failed: payment status: $responseStatus, action: $action');
       }
+    } on CloudipspUserError {
+      rethrow;
     } catch (e) {
       throw CloudipspError('Failed to initiate bank payment: ${e.toString()}');
     }
@@ -374,16 +402,81 @@ class CloudipspImpl implements Cloudipsp {
     }
   }
 
+  static bool _isClientFeeRequested(dynamic response) =>
+      response is Map && response['action'] == 'show_client_fee';
+
+  /// Returns [response] untouched unless the gateway asks to confirm the client
+  /// fee. In that case asks the payer and returns the response that follows.
+  Future<dynamic> _resolveClientFee(dynamic response, String token) async {
+    // A loop, because the gateway may ask again with a different fee.
+    while (_isClientFeeRequested(response)) {
+      final feeRequestId = response['tran_id'].toString();
+      try {
+        final handler = _clientFeeHandler;
+        if (handler == null) {
+          throw CloudipspUserError(
+              'ClientFeeHandlerMissing',
+              'The payer has to accept the client fee. '
+                  'Pass clientFeeHandler to Cloudipsp, see ClientFeeScreen');
+        }
+        final accepted = await handler(parseClientFeeDetails(response));
+        if (!accepted) {
+          throw CloudipspUserError(
+              'ClientFeeDeclined', 'The payer did not accept the client fee');
+        }
+      } catch (e) {
+        await _cancelClientFee(token, feeRequestId);
+        rethrow;
+      }
+      response = await _api.confirmClientFee(token, feeRequestId, true);
+    }
+    return response;
+  }
+
+  /// Without this the order waits for the payer until the gateway times out.
+  Future<void> _cancelClientFee(String token, String feeRequestId) async {
+    try {
+      await _api
+          .confirmClientFee(token, feeRequestId, false)
+          .timeout(_cancelClientFeeTimeout);
+    } catch (_) {
+      // The gateway answers a cancelled payment with an error, and the caller
+      // needs the original reason anyway.
+    }
+  }
+
+  /// An order created by the merchant's backend may have no response_url. The
+  /// gateway then finishes the payment on its own result page.
+  String _tokenCallbackUrl(String responseUrl) => responseUrl.isEmpty
+      ? '${Api.API_HOST}/api/checkout/redirect/callback'
+      : responseUrl;
+
   Future<Receipt> _payContinue(
       dynamic checkoutResponse, String token, String callbackUrl) async {
+    checkoutResponse = await _resolveClientFee(checkoutResponse, token);
     final url = checkoutResponse['url'] as String;
-    if (!url.startsWith(callbackUrl)) {
-      final receipt = await _threeDS(url, checkoutResponse, callbackUrl);
-      if (receipt != null) {
-        return receipt;
+    if (!url.startsWith(callbackUrl) && !url.startsWith(Api.URL_CALLBACK)) {
+      try {
+        final receipt = await _threeDS(url, checkoutResponse, callbackUrl);
+        if (receipt != null) {
+          return receipt;
+        }
+      } on ReturnedToCheckoutPage {
+        return _declinedOrder(token);
       }
     }
     return _api.getOrder(token);
+  }
+
+  /// The order stays open after a declined attempt and is still `processing`,
+  /// so report the decline as an error, the same as without 3-D Secure.
+  Future<Receipt> _declinedOrder(String token) async {
+    final order = await _api.getOrder(token);
+    if (order.status == Status.processing || order.status == Status.created) {
+      throw CloudipspApiError(
+          order.responseCode ?? 0, '', 'The payment was declined');
+    }
+    return order;
   }
 
   Future<Receipt?> _threeDS(
@@ -411,4 +504,12 @@ class CloudipspImpl implements Cloudipsp {
         _native, Api.API_HOST, url, callbackUrl, response, completer));
     return completer.future;
   }
+}
+
+class _ApplePayCheckout {
+  final dynamic response;
+  final String token;
+  final String callbackUrl;
+
+  _ApplePayCheckout(this.response, this.token, this.callbackUrl);
 }

@@ -15,6 +15,12 @@ enum ButtonType {
 
 enum ButtonThemes { light, dark }
 
+/// Builds the [Cloudipsp] of the button, replaced in tests only.
+typedef CloudipspBuilder = Cloudipsp Function(
+    int merchantId,
+    void Function(CloudipspWebViewConfirmation) webViewHolder,
+    ClientFeeHandler clientFeeHandler);
+
 /// Standard Google Pay button height in logical pixels (dp). Also used as the
 /// minimum so the button always meets Google's brand guidelines and never
 /// renders as a thin strip.
@@ -34,6 +40,13 @@ class GooglePayButton extends StatefulWidget {
   final String? token;
   final void Function(CloudipspWebViewConfirmation) webViewHolder;
 
+  /// Asks the payer to accept the client fee. By default the button opens
+  /// [ClientFeeScreen]. Never called when the client fee is not activated.
+  final ClientFeeHandler? clientFeeHandler;
+
+  @visibleForTesting
+  final CloudipspBuilder? cloudipspBuilder;
+
   const GooglePayButton({
     required this.merchantId,
     this.order,
@@ -47,6 +60,8 @@ class GooglePayButton extends StatefulWidget {
     this.height,
     this.token,
     required this.webViewHolder,
+    this.clientFeeHandler,
+    this.cloudipspBuilder,
     Key? key,
   }) : super(key: key);
 
@@ -69,10 +84,15 @@ class _GooglePayButtonState extends State<GooglePayButton> {
   }
 
   Future<void> _initializeCloudipsp() async {
-    _cloudipsp = Cloudipsp(widget.merchantId, widget.webViewHolder);
+    final builder = widget.cloudipspBuilder;
+    _cloudipsp = builder != null
+        ? builder(widget.merchantId, widget.webViewHolder, _confirmClientFee)
+        : Cloudipsp(widget.merchantId, widget.webViewHolder,
+            clientFeeHandler: _confirmClientFee);
     try {
       final paymentConfig = await _cloudipsp
           .initializePaymentConfig(widget.order, token: widget.token);
+      if (!mounted) return;
       setState(() {
         config = paymentConfig;
       });
@@ -84,10 +104,19 @@ class _GooglePayButtonState extends State<GooglePayButton> {
   Future<void> _checkGPaySupport() async {
     try {
       supportsGPay = await _cloudipsp.supportsGooglePay();
+      if (!mounted) return;
       setState(() {});
     } catch (error) {
       widget.onError?.call(error);
     }
+  }
+
+  Future<bool> _confirmClientFee(ClientFeeDetails details) async {
+    final handler = widget.clientFeeHandler;
+    if (handler != null) {
+      return handler(details);
+    }
+    return mounted && await ClientFeeScreen.show(context, details);
   }
 
   void _onPress() async {

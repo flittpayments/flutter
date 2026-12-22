@@ -110,6 +110,7 @@ public class FlittMobilePlugin implements
     private void googlePay(JSONObject config, @NonNull Result result) {
         if (activeGooglePayResult != null) {
             result.error("IllegalState", "GooglePay already launched", null);
+            return;
         }
         final ActivityPluginBinding activityPluginBinding = this.activityPluginBinding;
         if (activityPluginBinding == null) {
@@ -181,7 +182,7 @@ public class FlittMobilePlugin implements
         activeGooglePayResult = null;
 
         if (resultCode == Activity.RESULT_CANCELED) {
-            result.error("CANCELED", null, null);
+            result.error("CANCELED", "The payer closed Google Pay", null);
         } else if (resultCode == Activity.RESULT_OK) {
             final PaymentData paymentData = PaymentData.getFromIntent(data);
             if (paymentData == null) {
